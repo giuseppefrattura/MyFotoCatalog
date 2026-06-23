@@ -2,82 +2,139 @@
 //  ContentView.swift
 //  MyFotoCatalog
 //
-//  Created by Giuseppe Frattura on 22/06/2026.
-//
 
 import SwiftUI
-import CoreData
 
 struct ContentView: View {
-    @Environment(\.managedObjectContext) private var viewContext
-
-    @FetchRequest(
-        sortDescriptors: [NSSortDescriptor(keyPath: \Item.timestamp, ascending: true)],
-        animation: .default)
-    private var items: FetchedResults<Item>
-
+    @StateObject private var photoManager = PhotoManager()
+    @State private var selectedPhoto: PhotoItem? = nil
+    @State private var showInfoSidebar = true
+    @State private var adjustments = AdjustmentSettings()
+    @State private var isCropModeActive = false
+    
     var body: some View {
-        NavigationView {
-            List {
-                ForEach(items) { item in
-                    NavigationLink {
-                        Text("Item at \(item.timestamp!, formatter: itemFormatter)")
-                    } label: {
-                        Text(item.timestamp!, formatter: itemFormatter)
+        if photoManager.catalogURL == nil {
+            OnboardingView(photoManager: photoManager)
+        } else {
+            HStack(spacing: 0) {
+                // Colonna sinistra: Elenco delle foto raggruppate per data di scatto
+                LeftSidebarView(
+                    photoManager: photoManager,
+                    selectedPhoto: $selectedPhoto
+                )
+                
+                Divider()
+                
+                // Area centrale: Foto a schermo intero
+                CenterPreviewView(
+                    selectedPhoto: selectedPhoto,
+                    adjustments: $adjustments,
+                    isCropModeActive: $isCropModeActive
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                
+                // Colonna destra: Informazioni della foto (collassabile)
+                if showInfoSidebar {
+                    Divider()
+                    
+                    if let photo = selectedPhoto {
+                        PhotoDetailView(
+                            photo: photo,
+                            photoManager: photoManager,
+                            selectedPhoto: $selectedPhoto,
+                            isPresented: $showInfoSidebar,
+                            adjustments: $adjustments,
+                            isCropModeActive: $isCropModeActive
+                        )
+                        .transition(.move(edge: .trailing))
+                    } else {
+                        rightSidebarPlaceholder
+                            .transition(.move(edge: .trailing))
                     }
                 }
-                .onDelete(perform: deleteItems)
+            }
+            .navigationTitle(navigationTitleText)
+            .onChange(of: selectedPhoto) {
+                // Ripristina le regolazioni quando si cambia la foto selezionata
+                adjustments.reset()
+                isCropModeActive = false
             }
             .toolbar {
-                ToolbarItem {
-                    Button(action: addItem) {
-                        Label("Add Item", systemImage: "plus")
+                ToolbarItem(placement: .navigation) {
+                    Button(action: {
+                        photoManager.scanCatalog()
+                    }) {
+                        Label("Rinfresca", systemImage: "arrow.clockwise")
                     }
+                    .help("Rinfresca catalogo da disco")
+                }
+                
+                ToolbarItem(placement: .primaryAction) {
+                    Button(action: {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            showInfoSidebar.toggle()
+                        }
+                    }) {
+                        Label("Mostra Info", systemImage: "sidebar.trailing")
+                    }
+                    .help("Mostra/Nascondi pannello informazioni")
                 }
             }
-            Text("Select an item")
         }
     }
-
-    private func addItem() {
-        withAnimation {
-            let newItem = Item(context: viewContext)
-            newItem.timestamp = Date()
-
-            do {
-                try viewContext.save()
-            } catch {
-                // Replace this implementation with code to handle the error appropriately.
-                // fatalError() causes the application to generate a crash log and terminate. You should not use this function in a shipping application, although it may be useful during development.
-                let nsError = error as NSError
-                fatalError("Unresolved error \(nsError), \(nsError.userInfo)")
+    
+    private var rightSidebarPlaceholder: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text("Dettagli Foto")
+                    .font(.headline)
+                    .foregroundColor(.secondary)
+                Spacer()
+                Button(action: {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        showInfoSidebar = false
+                    }
+                }) {
+                    Image(systemName: "sidebar.trailing")
+                        .foregroundColor(.secondary)
+                        .font(.title3)
+                }
+                .buttonStyle(.plain)
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            
+            Divider()
+            
+            Spacer()
+            Image(systemName: "info.circle")
+                .font(.system(size: 36))
+                .foregroundColor(.secondary.opacity(0.3))
+            
+            Text("Seleziona una foto")
+                .font(.headline)
+                .foregroundColor(.secondary)
+            
+            Text("Clicca su una foto nella colonna sinistra per vederne i dettagli e i metadati EXIF.")
+                .font(.caption)
+                .foregroundColor(.secondary.opacity(0.7))
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+            Spacer()
         }
+        .frame(width: 280)
+        .background(Color(NSColor.windowBackgroundColor))
     }
-
-    private func deleteItems(offsets: IndexSet) {
-        withAnimation {
-            offsets.map { items[$0] }.forEach(viewContext.delete)
-
-            do {
-                try viewContext.save()
-            } catch {
-                // Replace this implementation with code to handle the error appropriately.
-                // fatalError() causes the application to generate a crash log and terminate. You should not use this function in a shipping application, although it may be useful during development.
-                let nsError = error as NSError
-                fatalError("Unresolved error \(nsError), \(nsError.userInfo)")
-            }
+    
+    private var navigationTitleText: String {
+        if let photo = selectedPhoto {
+            return "MyFotoCatalog - \(photo.name)"
         }
+        return "MyFotoCatalog"
     }
 }
-
-private let itemFormatter: DateFormatter = {
-    let formatter = DateFormatter()
-    formatter.dateStyle = .short
-    formatter.timeStyle = .medium
-    return formatter
-}()
 
 #Preview {
-    ContentView().environment(\.managedObjectContext, PersistenceController.preview.container.viewContext)
+    ContentView()
 }
+
