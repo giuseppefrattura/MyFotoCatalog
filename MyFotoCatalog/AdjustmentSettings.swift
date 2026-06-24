@@ -20,6 +20,9 @@ struct AdjustmentSettings: Equatable {
     var satPurple: Double = 0.0
     var satMagenta: Double = 0.0
     
+    // Nitidezza (Sharpening) - 0...100
+    var sharpness: Double = 0.0
+    
     // Ritaglio (Crop) - coordinate normalizzate (0.0...1.0)
     var cropX: Double = 0.0
     var cropY: Double = 0.0
@@ -41,6 +44,7 @@ struct AdjustmentSettings: Equatable {
                satBlue == 0.0 &&
                satPurple == 0.0 &&
                satMagenta == 0.0 &&
+               sharpness == 0.0 &&
                cropX == 0.0 &&
                cropY == 0.0 &&
                cropWidth == 1.0 &&

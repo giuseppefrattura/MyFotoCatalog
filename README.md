@@ -1,7 +1,7 @@
 # MyFotoCatalog
 
 **MyFotoCatalog** è un'applicazione nativa per macOS sviluppata in **SwiftUI** che consente di importare, organizzare e regolare le tue fotografie in modo professionale, offrendo un'esperienza fluida e immediata in stile Adobe Lightroom.
-
+ 
 ---
 
 ## Funzionalità Principali

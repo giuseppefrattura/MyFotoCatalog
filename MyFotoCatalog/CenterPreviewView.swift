@@ -160,6 +160,7 @@ struct CenterPreviewView: View {
         let hasNonCropAdjustments = adjustments.exposure != 0.0 ||
                                     adjustments.contrast != 1.0 ||
                                     adjustments.saturationGlobal != 1.0 ||
+                                    adjustments.sharpness != 0.0 ||
                                     adjustments.satRed != 0.0 ||
                                     adjustments.satOrange != 0.0 ||
                                     adjustments.satYellow != 0.0 ||
@@ -217,7 +218,18 @@ struct CenterPreviewView: View {
             filteredImage = hslOutput
         }
         
-        // 4. Ritaglio (Crop) - solo se NON siamo in Crop Mode
+        // 4. Nitidezza (CIUnsharpMask)
+        if adjustments.sharpness > 0.0 {
+            let filter = CIFilter(name: "CIUnsharpMask")
+            filter?.setValue(filteredImage, forKey: kCIInputImageKey)
+            filter?.setValue(2.5, forKey: kCIInputRadiusKey)
+            filter?.setValue(adjustments.sharpness / 100.0 * 1.5, forKey: kCIInputIntensityKey)
+            if let output = filter?.outputImage {
+                filteredImage = output
+            }
+        }
+        
+        // 5. Ritaglio (Crop) - solo se NON siamo in Crop Mode
         if shouldApplyCrop {
             let W = filteredImage.extent.width
             let H = filteredImage.extent.height

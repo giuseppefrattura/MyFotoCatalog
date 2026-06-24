@@ -196,6 +196,21 @@ struct PhotoDetailView: View {
                             Slider(value: $adjustments.saturationGlobal, in: 0.0...2.0, step: 0.05)
                         }
                         
+                        // Cursore Nitidezza (Sharpening)
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Label("Nitidezza", systemImage: "diamond")
+                                    .font(.subheadline)
+                                    .foregroundColor(.secondary)
+                                Spacer()
+                                Text(String(format: "%d", Int(adjustments.sharpness)))
+                                    .font(.system(.subheadline, design: .monospaced))
+                                    .foregroundColor(.primary)
+                            }
+                            
+                            Slider(value: $adjustments.sharpness, in: 0.0...100.0, step: 1.0)
+                        }
+                        
                         Divider()
                         
                         // Sezione Regolazioni Selettive Colori HSL

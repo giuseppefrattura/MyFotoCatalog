@@ -403,7 +403,18 @@ class PhotoManager: ObservableObject {
                 filteredImage = hslOutput
             }
             
-            // 4. Ritaglio (Crop)
+            // 4. Nitidezza (CIUnsharpMask)
+            if adjustments.sharpness > 0.0 {
+                let filter = CIFilter(name: "CIUnsharpMask")
+                filter?.setValue(filteredImage, forKey: kCIInputImageKey)
+                filter?.setValue(2.5, forKey: kCIInputRadiusKey)
+                filter?.setValue(adjustments.sharpness / 100.0 * 1.5, forKey: kCIInputIntensityKey)
+                if let output = filter?.outputImage {
+                    filteredImage = output
+                }
+            }
+            
+            // 5. Ritaglio (Crop)
             if adjustments.cropWidth < 1.0 || adjustments.cropHeight < 1.0 || adjustments.cropX > 0.0 || adjustments.cropY > 0.0 {
                 let W = filteredImage.extent.width
                 let H = filteredImage.extent.height
