@@ -273,6 +273,16 @@ struct PhotoDetailView: View {
                     // Azioni
                     VStack(spacing: 10) {
                         Button(action: {
+                            photoManager.exportPhotoAsJPEG(photo, adjustments: adjustments) { success in
+                                // Il feedback visivo potrebbe essere aggiunto qui
+                            }
+                        }) {
+                            Label("Esporta come JPEG...", systemImage: "square.and.arrow.up")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        
+                        Button(action: {
                             NSWorkspace.shared.selectFile(photo.url.path, inFileViewerRootedAtPath: photo.url.deletingLastPathComponent().path)
                         }) {
                             Label("Mostra nel Finder", systemImage: "arrow.right.to.line.alt.flyover")

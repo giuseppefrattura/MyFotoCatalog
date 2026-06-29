@@ -118,7 +118,7 @@ class PhotoManager: ObservableObject {
             var loadedPhotos: [PhotoItem] = []
             
             // Definiamo i tipi di file immagine accettati
-            let allowedExtensions = ["jpg", "jpeg", "png", "heic", "heif", "tiff", "tif", "gif", "webp"]
+            let allowedExtensions = ["jpg", "jpeg", "png", "heic", "heif", "tiff", "tif", "gif", "webp", "raw", "dng", "cr2", "cr3", "nef", "arw", "orf", "raf", "rw2", "pef", "srw"]
             
             do {
                 let keys: [URLResourceKey] = [.isDirectoryKey]
@@ -247,8 +247,8 @@ class PhotoManager: ObservableObject {
         openPanel.canChooseDirectories = false
         openPanel.allowsMultipleSelection = true
         
-        // Tipi di file immagine uti standard
-        let imageTypes: [UTType] = [.image, .jpeg, .png, .heic, .tiff, .gif]
+        // Tipi di file immagine uti standard inclusi i RAW
+        let imageTypes: [UTType] = [.image, .jpeg, .png, .heic, .tiff, .gif, .rawImage]
         openPanel.allowedContentTypes = imageTypes
         
         openPanel.begin { [weak self] response in
@@ -368,89 +368,121 @@ class PhotoManager: ObservableObject {
         
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
-            guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil),
-                  let cgImage = CGImageSourceCreateImageAtIndex(imageSource, 0, nil) else {
-                DispatchQueue.main.async { completion(false) }
-                return
-            }
-            
-            let ciImage = CIImage(cgImage: cgImage)
-            let context = CIContext(options: nil)
-            var filteredImage = ciImage
-            
-            // 1. Esposizione (CIExposureAdjust)
-            if adjustments.exposure != 0.0 {
-                let filter = CIFilter(name: "CIExposureAdjust")
-                filter?.setValue(filteredImage, forKey: kCIInputImageKey)
-                filter?.setValue(Float(adjustments.exposure), forKey: kCIInputEVKey)
-                if let output = filter?.outputImage {
-                    filteredImage = output
-                }
-            }
-            
-            // 2. Contrasto (CIColorControls)
-            if adjustments.contrast != 1.0 {
-                let filter = CIFilter(name: "CIColorControls")
-                filter?.setValue(filteredImage, forKey: kCIInputImageKey)
-                filter?.setValue(Float(adjustments.contrast), forKey: kCIInputContrastKey)
-                if let output = filter?.outputImage {
-                    filteredImage = output
-                }
-            }
-            
-            // 3. Saturazione globale ed HSL (via HSLShader)
-            if let hslOutput = HSLShader.shared.applyHSL(to: filteredImage, settings: adjustments) {
-                filteredImage = hslOutput
-            }
-            
-            // 4. Nitidezza (CIUnsharpMask)
-            if adjustments.sharpness > 0.0 {
-                let filter = CIFilter(name: "CIUnsharpMask")
-                filter?.setValue(filteredImage, forKey: kCIInputImageKey)
-                filter?.setValue(2.5, forKey: kCIInputRadiusKey)
-                filter?.setValue(adjustments.sharpness / 100.0 * 1.5, forKey: kCIInputIntensityKey)
-                if let output = filter?.outputImage {
-                    filteredImage = output
-                }
-            }
-            
-            // 5. Ritaglio (Crop)
-            if adjustments.cropWidth < 1.0 || adjustments.cropHeight < 1.0 || adjustments.cropX > 0.0 || adjustments.cropY > 0.0 {
-                let W = filteredImage.extent.width
-                let H = filteredImage.extent.height
-                
-                let cropPixelX = adjustments.cropX * W
-                let cropPixelY = (1.0 - adjustments.cropY - adjustments.cropHeight) * H
-                let cropPixelW = adjustments.cropWidth * W
-                let cropPixelH = adjustments.cropHeight * H
-                
-                let cropRect = CGRect(x: cropPixelX, y: cropPixelY, width: cropPixelW, height: cropPixelH)
-                filteredImage = filteredImage.cropped(to: cropRect)
-            }
-            
-            guard let renderedCGImage = context.createCGImage(filteredImage, from: filteredImage.extent) else {
+            guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil) else {
                 DispatchQueue.main.async { completion(false) }
                 return
             }
             
             let uti = CGImageSourceGetType(imageSource) ?? UTType.jpeg.identifier as CFString
-            guard let destination = CGImageDestinationCreateWithURL(url as CFURL, uti, 1, nil) else {
-                DispatchQueue.main.async { completion(false) }
-                return
-            }
-            
-            CGImageDestinationAddImage(destination, renderedCGImage, nil)
-            
-            let success = CGImageDestinationFinalize(destination)
+            let success = self.renderAndSaveImage(sourceURL: url, targetURL: url, uti: uti, adjustments: adjustments)
             
             DispatchQueue.main.async {
                 if success {
                     self.scanCatalog()
-                    completion(true)
-                } else {
-                    completion(false)
                 }
+                completion(success)
             }
         }
+    }
+    
+    // MARK: - Export Photo as JPEG
+    
+    func exportPhotoAsJPEG(_ photo: PhotoItem, adjustments: AdjustmentSettings, completion: @escaping (Bool) -> Void) {
+        let savePanel = NSSavePanel()
+        savePanel.title = "Esporta come JPEG"
+        savePanel.allowedContentTypes = [.jpeg]
+        savePanel.nameFieldStringValue = photo.url.deletingPathExtension().lastPathComponent + "_modificata.jpg"
+        
+        savePanel.begin { [weak self] response in
+            guard let self = self else { return }
+            if response == .OK, let targetURL = savePanel.url {
+                self.isLoading = true
+                
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let success = self.renderAndSaveImage(sourceURL: photo.url, targetURL: targetURL, uti: UTType.jpeg.identifier as CFString, adjustments: adjustments)
+                    
+                    DispatchQueue.main.async {
+                        self.isLoading = false
+                        completion(success)
+                    }
+                }
+            } else {
+                completion(false)
+            }
+        }
+    }
+    
+    // MARK: - Core Image Rendering Engine
+    
+    private func renderAndSaveImage(sourceURL: URL, targetURL: URL, uti: CFString, adjustments: AdjustmentSettings) -> Bool {
+        guard let imageSource = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(imageSource, 0, nil) else {
+            return false
+        }
+        
+        let ciImage = CIImage(cgImage: cgImage)
+        let context = CIContext(options: nil)
+        var filteredImage = ciImage
+        
+        // 1. Esposizione
+        if adjustments.exposure != 0.0 {
+            let filter = CIFilter(name: "CIExposureAdjust")
+            filter?.setValue(filteredImage, forKey: kCIInputImageKey)
+            filter?.setValue(Float(adjustments.exposure), forKey: kCIInputEVKey)
+            if let output = filter?.outputImage {
+                filteredImage = output
+            }
+        }
+        
+        // 2. Contrasto
+        if adjustments.contrast != 1.0 {
+            let filter = CIFilter(name: "CIColorControls")
+            filter?.setValue(filteredImage, forKey: kCIInputImageKey)
+            filter?.setValue(Float(adjustments.contrast), forKey: kCIInputContrastKey)
+            if let output = filter?.outputImage {
+                filteredImage = output
+            }
+        }
+        
+        // 3. Saturazione globale ed HSL
+        if let hslOutput = HSLShader.shared.applyHSL(to: filteredImage, settings: adjustments) {
+            filteredImage = hslOutput
+        }
+        
+        // 4. Nitidezza
+        if adjustments.sharpness > 0.0 {
+            let filter = CIFilter(name: "CIUnsharpMask")
+            filter?.setValue(filteredImage, forKey: kCIInputImageKey)
+            filter?.setValue(2.5, forKey: kCIInputRadiusKey)
+            filter?.setValue(adjustments.sharpness / 100.0 * 1.5, forKey: kCIInputIntensityKey)
+            if let output = filter?.outputImage {
+                filteredImage = output
+            }
+        }
+        
+        // 5. Ritaglio
+        if adjustments.cropWidth < 1.0 || adjustments.cropHeight < 1.0 || adjustments.cropX > 0.0 || adjustments.cropY > 0.0 {
+            let W = filteredImage.extent.width
+            let H = filteredImage.extent.height
+            
+            let cropPixelX = adjustments.cropX * W
+            let cropPixelY = (1.0 - adjustments.cropY - adjustments.cropHeight) * H
+            let cropPixelW = adjustments.cropWidth * W
+            let cropPixelH = adjustments.cropHeight * H
+            
+            let cropRect = CGRect(x: cropPixelX, y: cropPixelY, width: cropPixelW, height: cropPixelH)
+            filteredImage = filteredImage.cropped(to: cropRect)
+        }
+        
+        guard let renderedCGImage = context.createCGImage(filteredImage, from: filteredImage.extent) else {
+            return false
+        }
+        
+        guard let destination = CGImageDestinationCreateWithURL(targetURL as CFURL, uti, 1, nil) else {
+            return false
+        }
+        
+        CGImageDestinationAddImage(destination, renderedCGImage, nil)
+        return CGImageDestinationFinalize(destination)
     }
 }
