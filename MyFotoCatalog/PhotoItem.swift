@@ -19,6 +19,10 @@ struct PhotoItem: Identifiable, Hashable, Equatable {
     let cameraModel: String?
     let width: Int?
     let height: Int?
+    var rating: Int = 0
+    var flag: PhotoFlag = .none
+    var label: PhotoLabel = .none
+    var importedAt: Date = Date()
     
     var formattedSize: String {
         let formatter = ByteCountFormatter()

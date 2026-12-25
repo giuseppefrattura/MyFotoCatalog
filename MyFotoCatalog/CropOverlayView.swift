@@ -134,17 +134,17 @@ struct CropOverlayView: View {
         let deltaX = gesture.translation.width / imageFrame.width
         let deltaY = gesture.translation.height / imageFrame.height
         
-        let isFree = adjustments.cropAspectRatio == "Free"
+        let isFree = adjustments.cropAspectRatio == .free
         
         // Calcolo del rapporto d'aspetto target per vincolare il ritaglio
         let R: Double
-        if adjustments.cropAspectRatio == "Original" {
+        if adjustments.cropAspectRatio == .original {
             R = imageSize.width / imageSize.height
-        } else if adjustments.cropAspectRatio == "1:1" {
+        } else if adjustments.cropAspectRatio == .square {
             R = 1.0
-        } else if adjustments.cropAspectRatio == "4:5" {
+        } else if adjustments.cropAspectRatio == .portrait {
             R = 0.8
-        } else if adjustments.cropAspectRatio == "16:9" {
+        } else if adjustments.cropAspectRatio == .widescreen {
             R = 16.0 / 9.0
         } else {
             R = 1.0 // Fallback

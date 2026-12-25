@@ -6,16 +6,49 @@
 //
 
 import SwiftUI
-import CoreData
+
+extension Notification.Name {
+    static let openCatalogCommand = Notification.Name("MyFotoCatalog.openCatalogCommand")
+    static let closeCatalogCommand = Notification.Name("MyFotoCatalog.closeCatalogCommand")
+}
 
 @main
 struct MyFotoCatalogApp: App {
-    let persistenceController = PersistenceController.shared
-
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .environment(\.managedObjectContext, persistenceController.container.viewContext)
+        }
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("Apri / Cambia Catalogo…") {
+                    NotificationCenter.default.post(name: .openCatalogCommand, object: nil)
+                }
+                .keyboardShortcut("o", modifiers: .command)
+
+                Menu("Cataloghi Recenti") {
+                    let recents = CatalogRegistry.shared.recentCatalogs()
+                    if recents.isEmpty {
+                        Text("Nessun catalogo recente")
+                    } else {
+                        ForEach(recents) { entry in
+                            Button(entry.name) {
+                                UserDefaults.standard.set(entry.bookmarkData, forKey: "SelectedCatalogBookmarkData")
+                                NotificationCenter.default.post(name: .openCatalogCommand, object: entry.bookmarkData)
+                            }
+                        }
+                    }
+                }
+
+                Divider()
+
+                Button("Chiudi Catalogo") {
+                    NotificationCenter.default.post(name: .closeCatalogCommand, object: nil)
+                }
+                .keyboardShortcut("w", modifiers: [.command, .shift, .option])
+            }
+        }
+        Settings {
+            SettingsView(store: AISettingsStore.shared)
         }
     }
 }

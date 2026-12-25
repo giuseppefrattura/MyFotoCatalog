@@ -26,9 +26,10 @@
    - Supporto per **Ritaglio Libero**, mantenimento delle proporzioni dell'immagine **Originale**, o formati vincolati tra cui **Instagram 1:1 (Quadrato)**, **Instagram 4:5 (Verticale)** e **Widescreen 16:9**.
    - Mascheramento scuro semitrasparente delle zone esterne al ritaglio.
 
-5. **Salvataggio in Background ad Alta Risoluzione**:
-   - Tutte le modifiche (regolazioni e ritaglio) vengono salvate in background per non bloccare l'interfaccia.
-   - Il file originale sul disco viene sovrascritto a piena risoluzione, preservando il formato di codifica originale (JPEG, PNG, HEIC, TIFF, ecc.).
+5. **Modifiche non distruttive e protezione degli originali**:
+   - Regolazioni e ritaglio sono salvati automaticamente nel catalogo come ricette versionate; la foto non viene sovrascritta.
+   - Una copia della foto esistente viene conservata alla prima modifica. Annulla e ripristina permettono di navigare nella cronologia della sessione.
+   - L'esportazione JPEG produce un nuovo file. Le istruzioni per backup e cataloghi precedenti sono in [catalogo-e-backup.md](docs/catalogo-e-backup.md).
 
 ---
 
@@ -57,8 +58,16 @@ L'applicazione è strutturata in moduli SwiftUI e Core Image riutilizzabili:
 
 ---
 
-## Requisiti
+## Compilazione locale su Mac Apple Silicon
 
-- macOS 13.0 o superiore
-- Xcode 14.0 o superiore
-- Architettura Apple Silicon (M1/M2/M3) o Intel
+Il progetto richiede macOS 26.5 o successivo. Lo script usa Xcode completo, verificato con Xcode 27.3 su macOS 27.2.1.
+
+Fai doppio clic su [build-macos.command](build-macos.command) nel Finder oppure esegui dalla radice del progetto
+
+```bash
+./build-macos.command --open
+```
+
+Senza `--open` lo script compila e verifica la firma locale senza avviare l'app. Il risultato è `build/Local/Build/Products/Release/MyFotoCatalog.app`. Puoi copiarlo in Applicazioni. La firma ad hoc è destinata all'uso locale. La cartella build contiene anche i file intermedi di Xcode.
+
+Per eseguire i test principali usa `bash tests/run-phase1.sh` da Terminale sul Mac. I test delle anteprime richiedono un ambiente in cui Core Image possa effettuare il rendering.

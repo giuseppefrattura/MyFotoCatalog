@@ -1,0 +1,36 @@
+name: Build and Upload Artifact
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Select Xcode version
+      uses: maxim-lobanov/setup-xcode@v1
+      with:
+        xcode-version: 'latest-stable'
+
+    - name: Build Application
+      run: |
+        cd MyFotoCatalog
+        xcodebuild -project MyFotoCatalog.xcodeproj -scheme MyFotoCatalog -configuration Release CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO -derivedDataPath build build
+
+    - name: Package Application
+      run: |
+        cd MyFotoCatalog/build/Build/Products/Release
+        hdiutil create -volname "MyFotoCatalog" -srcfolder MyFotoCatalog.app -ov -format UDZO MyFotoCatalog.dmg
+
+    - name: Upload Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: MyFotoCatalog-macOS
+        path: MyFotoCatalog/build/Build/Products/Release/MyFotoCatalog.dmg

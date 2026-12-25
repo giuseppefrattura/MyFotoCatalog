@@ -46,5 +46,8 @@ fastlane/Preview.html
 fastlane/screenshots/**/*.png
 fastlane/test_output
 
+# Claude
+.claude/
+
 # macOS
 .DS_Store

@@ -13,12 +13,20 @@ import Combine
 class PhotoManager: ObservableObject {
     @Published var catalogURL: URL? = nil
     @Published var photos: [PhotoItem] = []
-    @Published var groupedPhotos: [String: [PhotoItem]] = [:] // YYYY-MM-DD -> [PhotoItem]
-    @Published var availableDates: [String] = [] // Ordinate decrescente
     @Published var isLoading: Bool = false
     @Published var importProgress: String? = nil
+    @Published var libraryError: String? = nil
+    @Published var albums: [LibraryAlbum] = []
+    @Published var deletedPhotos: [PhotoItem] = []
+    @Published var classificationRevision = 0
+    @Published var activeAlbumID: UUID? = nil
+    @Published var albumContentRevision = 0
+    @Published var presets: [AdjustmentPreset] = []
     
     private let bookmarkKey = "SelectedCatalogBookmarkData"
+    private var scanGeneration = 0
+    private var catalogRevision = 0
+    private let classificationQueue = DispatchQueue(label: "MyFotoCatalog.classification", qos: .userInitiated)
     
     init() {
         loadSavedCatalog()
@@ -76,6 +84,7 @@ class PhotoManager: ObservableObject {
                                                                  includingResourceValuesForKeys: nil,
                                                                  relativeTo: nil)
                         UserDefaults.standard.set(bookmarkData, forKey: self.bookmarkKey)
+                        CatalogRegistry.shared.record(url: url, bookmarkData: bookmarkData)
                         
                         DispatchQueue.main.async {
                             self.catalogURL = url
@@ -97,142 +106,177 @@ class PhotoManager: ObservableObject {
     }
     
     func resetCatalog() {
+        scanGeneration += 1
         catalogURL?.stopAccessingSecurityScopedResource()
         UserDefaults.standard.removeObject(forKey: bookmarkKey)
         catalogURL = nil
         photos = []
-        groupedPhotos = [:]
-        availableDates = []
+        deletedPhotos = []
+        albums = []
+        presets = []
+        activeAlbumID = nil
+        isLoading = false
+        importProgress = nil
+        libraryError = nil
     }
     
     // MARK: - Scan Directory
     
     func scanCatalog() {
         guard let catalogURL = catalogURL else { return }
+        scanGeneration += 1
+        let generation = scanGeneration
+        let revision = catalogRevision
         
         self.isLoading = true
         
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
-            let fileManager = FileManager.default
-            var loadedPhotos: [PhotoItem] = []
-            
-            // Definiamo i tipi di file immagine accettati
-            let allowedExtensions = ["jpg", "jpeg", "png", "heic", "heif", "tiff", "tif", "gif", "webp", "raw", "dng", "cr2", "cr3", "nef", "arw", "orf", "raf", "rw2", "pef", "srw"]
-            
+            let result: LibraryScanResult
             do {
-                let keys: [URLResourceKey] = [.isDirectoryKey]
-                let contents = try fileManager.contentsOfDirectory(at: catalogURL,
-                                                                   includingPropertiesForKeys: keys,
-                                                                   options: [.skipsHiddenFiles])
-                
-                // Filtriamo solo le cartelle che corrispondono a date (formato AAAA-MM-GG)
-                let datePattern = "^\\d{4}-\\d{2}-\\d{2}$"
-                let regex = try NSRegularExpression(pattern: datePattern)
-                
-                for folderURL in contents {
-                    let resourceValues = try folderURL.resourceValues(forKeys: Set(keys))
-                    guard resourceValues.isDirectory == true else { continue }
-                    
-                    let folderName = folderURL.lastPathComponent
-                    let range = NSRange(location: 0, length: folderName.utf16.count)
-                    if regex.firstMatch(in: folderName, options: [], range: range) != nil {
-                        // Trovata una cartella di data, scansiamo i file all'interno
-                        let fileContents = try fileManager.contentsOfDirectory(at: folderURL,
-                                                                               includingPropertiesForKeys: [.fileSizeKey, .creationDateKey],
-                                                                               options: [.skipsHiddenFiles])
-                        
-                        for fileURL in fileContents {
-                            let ext = fileURL.pathExtension.lowercased()
-                            guard allowedExtensions.contains(ext) else { continue }
-                            
-                            // Estrazione metadati
-                            let (dateShot, make, model, width, height) = self.extractMetadata(from: fileURL)
-                            let fileSize = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map { Int64($0) } ?? 0
-                            
-                            let item = PhotoItem(url: fileURL,
-                                                 dateShot: dateShot,
-                                                 formattedDate: folderName,
-                                                 fileSize: fileSize,
-                                                 cameraMake: make,
-                                                 cameraModel: model,
-                                                 width: width,
-                                                 height: height)
-                            loadedPhotos.append(item)
-                        }
-                    }
-                }
+                result = try LibraryScanService().scan(root: catalogURL)
             } catch {
-                print("Errore nella scansione del catalogo: \(error)")
+                DispatchQueue.main.async {
+                    guard self.catalogURL == catalogURL, self.scanGeneration == generation else { return }
+                    self.libraryError = "Impossibile completare la scansione: \(error.localizedDescription)"
+                    self.isLoading = false
+                }
+                return
             }
-            
-            // Ordina le foto per data di scatto decrescente
-            loadedPhotos.sort { $0.dateShot > $1.dateShot }
-            
-            // Raggruppa le foto
-            let grouped = Dictionary(grouping: loadedPhotos) { $0.formattedDate }
-            let sortedDates = grouped.keys.sorted(by: >)
-            
+
             DispatchQueue.main.async {
-                self.photos = loadedPhotos
-                self.groupedPhotos = grouped
-                self.availableDates = sortedDates
+                guard self.catalogURL == catalogURL, self.scanGeneration == generation else { return }
+                guard self.catalogRevision == revision else {
+                    self.scanCatalog()
+                    return
+                }
+                self.albums = result.albums
+                self.deletedPhotos = result.deleted
+                self.photos = result.photos
+                self.presets = (try? PresetStore(root: catalogURL).loadAll()) ?? []
+                self.classificationRevision += 1
                 self.isLoading = false
             }
         }
     }
-    
-    // MARK: - Extract EXIF Metadata
-    
-    nonisolated private func extractMetadata(from url: URL) -> (dateShot: Date, make: String?, model: String?, width: Int?, height: Int?) {
-        var dateShot = Date()
-        var make: String? = nil
-        var model: String? = nil
-        var width: Int? = nil
-        var height: Int? = nil
-        
-        // Data di fallback del file
-        if let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-           let creationDate = attributes[.creationDate] as? Date {
-            dateShot = creationDate
-        }
-        
-        guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil) else {
-            return (dateShot, make, model, width, height)
-        }
-        
-        if let imageProperties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, nil) as? [CFString: Any] {
-            // Dimensioni pixel
-            width = imageProperties[kCGImagePropertyPixelWidth] as? Int
-            height = imageProperties[kCGImagePropertyPixelHeight] as? Int
-            
-            // Fotocamera info
-            if let tiff = imageProperties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
-                make = tiff[kCGImagePropertyTIFFMake] as? String
-                model = tiff[kCGImagePropertyTIFFModel] as? String
-                
-                if let tiffDateTime = tiff[kCGImagePropertyTIFFDateTime] as? String {
-                    let formatter = DateFormatter()
-                    formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
-                    if let date = formatter.date(from: tiffDateTime) {
-                        dateShot = date
+
+    func updateClassification(_ photo: PhotoItem, change: ClassificationChange) {
+        guard let catalogURL else { return }
+        classificationQueue.async { [weak self] in
+            do {
+                try LibraryDatabase(root: catalogURL).update(id: photo.id, change: change)
+                DispatchQueue.main.async {
+                    guard let self, self.catalogURL == catalogURL else { return }
+                    self.catalogRevision += 1
+                    guard let index = self.photos.firstIndex(where: { $0.id == photo.id }) else { return }
+                    switch change {
+                    case .rating(let rating): self.photos[index].rating = rating
+                    case .flag(let flag): self.photos[index].flag = flag
+                    case .label(let label): self.photos[index].label = label
                     }
+                    self.classificationRevision += 1
                 }
-            }
-            
-            // EXIF info specifica (sovrascrive data se presente)
-            if let exif = imageProperties[kCGImagePropertyExifDictionary] as? [CFString: Any] {
-                if let originalDateTime = exif[kCGImagePropertyExifDateTimeOriginal] as? String {
-                    let formatter = DateFormatter()
-                    formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
-                    if let date = formatter.date(from: originalDateTime) {
-                        dateShot = date
-                    }
+            } catch {
+                DispatchQueue.main.async {
+                    guard let self, self.catalogURL == catalogURL else { return }
+                    self.libraryError = "Impossibile salvare la classificazione: \(error.localizedDescription)"
                 }
             }
         }
-        
-        return (dateShot, make, model, width, height)
+    }
+
+    func createAlbum(name: String, kind: String, query: String? = nil, parentID: UUID? = nil) -> Bool {
+        guard let catalogURL else { return false }
+        do {
+            let db = try LibraryDatabase(root: catalogURL)
+            _ = try db.createAlbum(name: name, parentID: parentID, kind: kind, query: query)
+            catalogRevision += 1
+            albums = try db.albums()
+            return true
+        } catch {
+            libraryError = "Impossibile creare l'album: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func updateAlbum(_ album: LibraryAlbum, name: String, query: String?) -> Bool {
+        guard let catalogURL else { return false }
+        do {
+            let db = try LibraryDatabase(root: catalogURL)
+            try db.updateAlbum(id: album.id, name: name, query: query)
+            catalogRevision += 1
+            albums = try db.albums()
+            return true
+        } catch {
+            libraryError = "Impossibile aggiornare la raccolta: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func deleteAlbum(_ album: LibraryAlbum) -> Bool {
+        guard let catalogURL else { return false }
+        do {
+            let db = try LibraryDatabase(root: catalogURL)
+            try db.deleteAlbum(id: album.id)
+            catalogRevision += 1
+            albums = try db.albums()
+            return true
+        } catch {
+            libraryError = "Impossibile eliminare la raccolta. Se è una cartella, rimuovi prima le raccolte contenute."
+            return false
+        }
+    }
+
+    func addPhoto(_ photo: PhotoItem, to album: LibraryAlbum) -> Bool {
+        addPhotos([photo], to: album)
+    }
+
+    func addPhotos(_ items: [PhotoItem], to album: LibraryAlbum) -> Bool {
+        guard let catalogURL, !items.isEmpty else { return false }
+        do {
+            try LibraryDatabase(root: catalogURL).add(photoIDs: items.map(\.id), to: album.id)
+            albumContentRevision += 1
+            return true
+        } catch {
+            libraryError = "Impossibile aggiungere le foto: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func removePhoto(_ photo: PhotoItem, from album: LibraryAlbum) -> Bool {
+        guard let catalogURL else { return false }
+        do {
+            try LibraryDatabase(root: catalogURL).remove(photoID: photo.id, from: album.id)
+            albumContentRevision += 1
+            return true
+        } catch {
+            libraryError = "Impossibile rimuovere la foto dall'album: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func photoIDs(in album: LibraryAlbum) -> Set<UUID> {
+        guard let catalogURL else { return [] }
+        do { return try LibraryDatabase(root: catalogURL).photoIDs(in: album.id) }
+        catch { libraryError = "Impossibile leggere l'album: \(error.localizedDescription)"; return [] }
+    }
+
+    func orderedPhotoIDs(in album: LibraryAlbum) -> [UUID] {
+        guard let catalogURL else { return [] }
+        do { return try LibraryDatabase(root: catalogURL).orderedPhotoIDs(in: album.id) }
+        catch { libraryError = "Impossibile leggere l'ordine dell'album: \(error.localizedDescription)"; return [] }
+    }
+
+    func movePhoto(id: UUID, before targetID: UUID?, in album: LibraryAlbum) -> [UUID]? {
+        guard let catalogURL else { return nil }
+        do {
+            let updated = try LibraryDatabase(root: catalogURL).movePhoto(id: id, before: targetID, in: album.id)
+            albumContentRevision += 1
+            return updated
+        } catch {
+            libraryError = "Impossibile riordinare l'album: \(error.localizedDescription)"
+            return nil
+        }
     }
     
     // MARK: - Import Photos
@@ -259,49 +303,19 @@ class PhotoManager: ObservableObject {
                 self.importProgress = "Avvio importazione..."
                 
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let fileManager = FileManager.default
                     var importedCount = 0
-                    
-                    let folderDateFormatter = DateFormatter()
-                    folderDateFormatter.dateFormat = "yyyy-MM-dd"
+                    var duplicateCount = 0
                     
                     for (index, sourceURL) in urls.enumerated() {
                         DispatchQueue.main.async {
                             self.importProgress = "Importazione foto \(index + 1) di \(urls.count)..."
                         }
                         
-                        // Leggi data scatto
-                        let (dateShot, _, _, _, _) = self.extractMetadata(from: sourceURL)
-                        
-                        // Genera nome cartella AAAA-MM-GG
-                        let folderName = folderDateFormatter.string(from: dateShot)
-                        let targetFolderURL = catalogURL.appendingPathComponent(folderName)
-                        
                         do {
-                            // Crea la cartella se non esiste
-                            if !fileManager.fileExists(atPath: targetFolderURL.path) {
-                                try fileManager.createDirectory(at: targetFolderURL,
-                                                                 withIntermediateDirectories: true,
-                                                                 attributes: nil)
-                            }
-                            
-                            // Determina nome file univoco nel target
-                            var fileName = sourceURL.lastPathComponent
-                            var targetFileURL = targetFolderURL.appendingPathComponent(fileName)
-                            var counter = 1
-                            
-                            let nameWithoutExt = sourceURL.deletingPathExtension().lastPathComponent
-                            let ext = sourceURL.pathExtension
-                            
-                            while fileManager.fileExists(atPath: targetFileURL.path) {
-                                fileName = "\(nameWithoutExt)_\(counter).\(ext)"
-                                targetFileURL = targetFolderURL.appendingPathComponent(fileName)
-                                counter += 1
-                            }
-                            
-                            // Copia il file nel catalogo
-                            try fileManager.copyItem(at: sourceURL, to: targetFileURL)
+                            _ = try ImportService().copy(sourceURL, into: catalogURL)
                             importedCount += 1
+                        } catch ImportService.ImportError.duplicate {
+                            duplicateCount += 1
                         } catch {
                             print("Errore durante l'importazione di \(sourceURL.lastPathComponent): \(error)")
                         }
@@ -314,6 +328,7 @@ class PhotoManager: ObservableObject {
                     
                     DispatchQueue.main.async {
                         self.importProgress = nil
+                        if duplicateCount > 0 { self.libraryError = "\(duplicateCount) duplicati identici non importati." }
                         completion(importedCount)
                     }
                 }
@@ -326,65 +341,147 @@ class PhotoManager: ObservableObject {
     // MARK: - Delete Photo
     
     func deletePhoto(_ photo: PhotoItem, completion: @escaping (Bool) -> Void) {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self = self else { return }
-            let fileManager = FileManager.default
-            
-            do {
-                // Sposta nel cestino per sicurezza dell'utente
-                var resultingURL: NSURL? = nil
-                try fileManager.trashItem(at: photo.url, resultingItemURL: &resultingURL)
-                
-                // Se la cartella genitore (la cartella data) è vuota, eliminiamola
-                let parentFolder = photo.url.deletingLastPathComponent()
-                let folderContents = try fileManager.contentsOfDirectory(at: parentFolder,
-                                                                         includingPropertiesForKeys: nil,
-                                                                         options: [.skipsHiddenFiles])
-                if folderContents.isEmpty {
-                    try fileManager.removeItem(at: parentFolder)
-                }
-                
-                // Rinfresca il catalogo su thread principale
-                DispatchQueue.main.async {
-                    self.scanCatalog()
-                }
-                
-                DispatchQueue.main.async {
-                    completion(true)
-                }
-            } catch {
-                print("Errore nell'eliminazione del file: \(error)")
-                DispatchQueue.main.async {
-                    completion(false)
-                }
-            }
+        guard let catalogURL else { completion(false); return }
+        do {
+            try LibraryDatabase(root: catalogURL).setDeleted(true, id: photo.id)
+            catalogRevision += 1
+            photos.removeAll { $0.id == photo.id }
+            deletedPhotos.append(photo)
+            completion(true)
+        } catch {
+            libraryError = "Impossibile rimuovere la foto: \(error.localizedDescription)"
+            completion(false)
         }
+    }
+
+    func restorePhoto(_ photo: PhotoItem) {
+        guard let catalogURL else { return }
+        do {
+            guard FileManager.default.fileExists(atPath: photo.url.path) else {
+                throw CocoaError(.fileReadNoSuchFile)
+            }
+            try LibraryDatabase(root: catalogURL).setDeleted(false, id: photo.id)
+            catalogRevision += 1
+            deletedPhotos.removeAll { $0.id == photo.id }
+            photos.append(photo)
+        } catch { libraryError = "Impossibile ripristinare la foto: \(error.localizedDescription)" }
     }
     
     // MARK: - Save Photo Adjustments (Exposure, Contrast & HSL)
-    
+
     func saveAdjustedPhoto(_ photo: PhotoItem, adjustments: AdjustmentSettings, completion: @escaping (Bool) -> Void) {
-        let url = photo.url
-        
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self = self else { return }
-            guard let imageSource = CGImageSourceCreateWithURL(url as CFURL, nil) else {
-                DispatchQueue.main.async { completion(false) }
-                return
-            }
-            
-            let uti = CGImageSourceGetType(imageSource) ?? UTType.jpeg.identifier as CFString
-            let success = self.renderAndSaveImage(sourceURL: url, targetURL: url, uti: uti, adjustments: adjustments)
-            
-            DispatchQueue.main.async {
-                if success {
-                    self.scanCatalog()
+        guard let catalogURL else { completion(false); return }
+        do {
+            try CatalogStore(root: catalogURL).save(adjustments, for: photo.url)
+            completion(true)
+        } catch {
+            print("Errore nel salvataggio: \(error)")
+            completion(false)
+        }
+    }
+
+    func loadAdjustments(for photo: PhotoItem) throws -> AdjustmentSettings {
+        guard let catalogURL else { throw CocoaError(.fileReadNoSuchFile) }
+        return try CatalogStore(root: catalogURL).load(for: photo.url)
+    }
+
+    // MARK: - Presets (Ricette)
+
+    func savePreset(name: String, adjustments: AdjustmentSettings) -> Bool {
+        guard let catalogURL else { return false }
+        do {
+            let store = PresetStore(root: catalogURL)
+            try store.save(AdjustmentPreset(name: name, adjustments: adjustments))
+            presets = try store.loadAll()
+            return true
+        } catch {
+            libraryError = "Impossibile salvare la ricetta: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func deletePreset(_ preset: AdjustmentPreset) -> Bool {
+        guard let catalogURL else { return false }
+        do {
+            let store = PresetStore(root: catalogURL)
+            try store.delete(id: preset.id)
+            presets = try store.loadAll()
+            return true
+        } catch {
+            libraryError = "Impossibile eliminare la ricetta: \(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func applyPreset(_ preset: AdjustmentPreset, groups: PresetGroups, to targetPhotos: [PhotoItem], completion: @escaping (Int) -> Void) {
+        guard let catalogURL, !targetPhotos.isEmpty else { completion(0); return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let store = CatalogStore(root: catalogURL)
+            var applied = 0
+            for photo in targetPhotos {
+                do {
+                    let current = try store.load(for: photo.url)
+                    let updated = current.applying(preset.adjustments, groups: groups)
+                    try store.save(updated, for: photo.url)
+                    applied += 1
+                } catch {
+                    print("Errore nell'applicare la ricetta a \(photo.name): \(error)")
                 }
-                completion(success)
+            }
+            DispatchQueue.main.async {
+                completion(applied)
             }
         }
     }
-    
+
+    // MARK: - Auto Tone Batch & AI Variants
+
+    func applyAutoTone(to targetPhotos: [PhotoItem], completion: @escaping ([UUID: AdjustmentSettings]) -> Void) {
+        guard let catalogURL, !targetPhotos.isEmpty else { completion([:]); return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let store = CatalogStore(root: catalogURL)
+            var updatedMap: [UUID: AdjustmentSettings] = [:]
+            for photo in targetPhotos {
+                do {
+                    let current = try store.load(for: photo.url)
+                    if let autoSettings = AutoToneService.analyzeAndCompute(imageURL: photo.url, base: current) {
+                        try store.save(autoSettings, for: photo.url)
+                        updatedMap[photo.id] = autoSettings
+                    }
+                } catch {
+                    print("Errore Auto Tone su \(photo.name): \(error)")
+                }
+            }
+            DispatchQueue.main.async {
+                completion(updatedMap)
+            }
+        }
+    }
+
+    func saveAIGeneratedVariant(_ imageData: Data, for photo: PhotoItem, completion: @escaping (URL?) -> Void) {
+        let folder = photo.url.deletingLastPathComponent()
+        let baseName = photo.url.deletingPathExtension().lastPathComponent
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd_HHmmss"
+        let stamp = formatter.string(from: Date())
+        let targetURL = folder.appendingPathComponent("\(baseName)_ai_\(stamp).png")
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try imageData.write(to: targetURL, options: .atomic)
+                DispatchQueue.main.async {
+                    self.scanCatalog()
+                    completion(targetURL)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.libraryError = "Impossibile salvare la variante AI: \(error.localizedDescription)"
+                    completion(nil)
+                }
+            }
+        }
+    }
+
     // MARK: - Export Photo as JPEG
     
     func exportPhotoAsJPEG(_ photo: PhotoItem, adjustments: AdjustmentSettings, completion: @escaping (Bool) -> Void) {
@@ -396,10 +493,16 @@ class PhotoManager: ObservableObject {
         savePanel.begin { [weak self] response in
             guard let self = self else { return }
             if response == .OK, let targetURL = savePanel.url {
+                // Export must never replace any existing file, including hard links
+                // or photos that have not yet been scanned into the catalog.
+                guard !FileManager.default.fileExists(atPath: targetURL.path) else {
+                    completion(false)
+                    return
+                }
                 self.isLoading = true
                 
                 DispatchQueue.global(qos: .userInitiated).async {
-                    let success = self.renderAndSaveImage(sourceURL: photo.url, targetURL: targetURL, uti: UTType.jpeg.identifier as CFString, adjustments: adjustments)
+                    let success = ExportService().export(sourceURL: photo.url, targetURL: targetURL, uti: UTType.jpeg.identifier as CFString, adjustments: adjustments)
                     
                     DispatchQueue.main.async {
                         self.isLoading = false
@@ -412,77 +515,94 @@ class PhotoManager: ObservableObject {
         }
     }
     
-    // MARK: - Core Image Rendering Engine
+    // MARK: - Export Instagram Carousel
     
-    private func renderAndSaveImage(sourceURL: URL, targetURL: URL, uti: CFString, adjustments: AdjustmentSettings) -> Bool {
-        guard let imageSource = CGImageSourceCreateWithURL(sourceURL as CFURL, nil),
-              let cgImage = CGImageSourceCreateImageAtIndex(imageSource, 0, nil) else {
-            return false
-        }
-        
-        let ciImage = CIImage(cgImage: cgImage)
-        let context = CIContext(options: nil)
-        var filteredImage = ciImage
-        
-        // 1. Esposizione
-        if adjustments.exposure != 0.0 {
-            let filter = CIFilter(name: "CIExposureAdjust")
-            filter?.setValue(filteredImage, forKey: kCIInputImageKey)
-            filter?.setValue(Float(adjustments.exposure), forKey: kCIInputEVKey)
-            if let output = filter?.outputImage {
-                filteredImage = output
+    func exportInstagramCarousel(_ photo: PhotoItem, adjustments: AdjustmentSettings, completion: @escaping (Bool, URL?) -> Void) {
+        let openPanel = NSOpenPanel()
+        openPanel.title = "Seleziona cartella per il Carosello Instagram"
+        openPanel.canChooseDirectories = true
+        openPanel.canChooseFiles = false
+        openPanel.allowsMultipleSelection = false
+        openPanel.canCreateDirectories = true
+        openPanel.prompt = "Esporta Qui"
+        openPanel.message = "Scegli dove salvare le foto del carosello. Puoi creare una nuova cartella con il pulsante in basso."
+
+        openPanel.begin { [weak self] response in
+            guard let self = self else { return }
+            if response == .OK, let targetFolderURL = openPanel.url {
+                self.isLoading = true
+
+                DispatchQueue.global(qos: .userInitiated).async {
+                    guard let filteredImage = RenderService().render(sourceURL: photo.url, adjustments: adjustments) else {
+                        DispatchQueue.main.async {
+                            self.isLoading = false
+                            completion(false, nil)
+                        }
+                        return
+                    }
+
+                    let context = CIContext(options: nil)
+
+                    let W = filteredImage.extent.width
+                    let H = filteredImage.extent.height
+
+                    // Instagram supporta aspect ratio da 0.8 (4:5) a 1.91 (orizzontale)
+                    // Calcoliamo quante slice verticali ottimali (vicine a 4:5) possiamo ottenere.
+                    let optimalRatio = W / H
+                    let optimalSlices = Int(round(optimalRatio / 0.8))
+                    let numSlices = max(1, min(10, optimalSlices))
+
+                    // Dividiamo l'intera larghezza in parti uguali per non perdere nessun pixel
+                    let sliceW = W / CGFloat(numSlices)
+
+                    let startX = filteredImage.extent.origin.x
+                    let startY = filteredImage.extent.origin.y
+
+                    var allSuccess = true
+                    let baseName = photo.url.deletingPathExtension().lastPathComponent
+                    let uti = UTType.jpeg.identifier as CFString
+
+                    let outputURLs = (0..<numSlices).map {
+                        targetFolderURL.appendingPathComponent("\(baseName)_carousel_\($0 + 1).jpg")
+                    }
+                    guard outputURLs.allSatisfy({ !FileManager.default.fileExists(atPath: $0.path) }) else {
+                        DispatchQueue.main.async {
+                            self.isLoading = false
+                            completion(false, nil)
+                        }
+                        return
+                    }
+
+                    for i in 0..<numSlices {
+                        let sliceRect = CGRect(x: startX + CGFloat(i) * sliceW, y: startY, width: sliceW, height: H)
+                        let slicedImage = filteredImage.cropped(to: sliceRect)
+
+                        let targetURL = outputURLs[i]
+
+                        if FileManager.default.fileExists(atPath: targetURL.path) {
+                            allSuccess = false
+                            break
+                        }
+
+                        if let renderedCGImage = context.createCGImage(slicedImage, from: slicedImage.extent) {
+                            if !ExportService().write(renderedCGImage, targetURL: targetURL, uti: uti) {
+                                allSuccess = false
+                                break
+                            }
+                        } else {
+                            allSuccess = false
+                        }
+                    }
+
+                    DispatchQueue.main.async {
+                        self.isLoading = false
+                        completion(allSuccess, allSuccess ? targetFolderURL : nil)
+                    }
+                }
+            } else {
+                completion(false, nil)
             }
         }
-        
-        // 2. Contrasto
-        if adjustments.contrast != 1.0 {
-            let filter = CIFilter(name: "CIColorControls")
-            filter?.setValue(filteredImage, forKey: kCIInputImageKey)
-            filter?.setValue(Float(adjustments.contrast), forKey: kCIInputContrastKey)
-            if let output = filter?.outputImage {
-                filteredImage = output
-            }
-        }
-        
-        // 3. Saturazione globale ed HSL
-        if let hslOutput = HSLShader.shared.applyHSL(to: filteredImage, settings: adjustments) {
-            filteredImage = hslOutput
-        }
-        
-        // 4. Nitidezza
-        if adjustments.sharpness > 0.0 {
-            let filter = CIFilter(name: "CIUnsharpMask")
-            filter?.setValue(filteredImage, forKey: kCIInputImageKey)
-            filter?.setValue(2.5, forKey: kCIInputRadiusKey)
-            filter?.setValue(adjustments.sharpness / 100.0 * 1.5, forKey: kCIInputIntensityKey)
-            if let output = filter?.outputImage {
-                filteredImage = output
-            }
-        }
-        
-        // 5. Ritaglio
-        if adjustments.cropWidth < 1.0 || adjustments.cropHeight < 1.0 || adjustments.cropX > 0.0 || adjustments.cropY > 0.0 {
-            let W = filteredImage.extent.width
-            let H = filteredImage.extent.height
-            
-            let cropPixelX = adjustments.cropX * W
-            let cropPixelY = (1.0 - adjustments.cropY - adjustments.cropHeight) * H
-            let cropPixelW = adjustments.cropWidth * W
-            let cropPixelH = adjustments.cropHeight * H
-            
-            let cropRect = CGRect(x: cropPixelX, y: cropPixelY, width: cropPixelW, height: cropPixelH)
-            filteredImage = filteredImage.cropped(to: cropRect)
-        }
-        
-        guard let renderedCGImage = context.createCGImage(filteredImage, from: filteredImage.extent) else {
-            return false
-        }
-        
-        guard let destination = CGImageDestinationCreateWithURL(targetURL as CFURL, uti, 1, nil) else {
-            return false
-        }
-        
-        CGImageDestinationAddImage(destination, renderedCGImage, nil)
-        return CGImageDestinationFinalize(destination)
     }
+
 }

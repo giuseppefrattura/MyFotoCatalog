@@ -9,13 +9,19 @@ import ImageIO
 
 struct CenterPreviewView: View {
     let selectedPhoto: PhotoItem?
+    let catalogURL: URL?
     @Binding var adjustments: AdjustmentSettings
     @Binding var isCropModeActive: Bool
+    @Binding var showBefore: Bool
+    @Binding var isEyedropperActive: Bool
+    @Binding var cursorReadout: ColorReadout?
     
     @State private var originalImage: NSImage? = nil
     @State private var image: NSImage? = nil
     @State private var isLoading = false
     @State private var errorMsg: String? = nil
+    @State private var previewWrite: DispatchWorkItem?
+    @State private var loadingURL: URL?
     
     var body: some View {
         ZStack {
@@ -26,14 +32,90 @@ struct CenterPreviewView: View {
             if let photo = selectedPhoto {
                 GeometryReader { containerGeometry in
                     ZStack {
-                        if let img = image {
-                            Image(nsImage: img)
+                        if let displayed = (showBefore ? originalImage : image) ?? image {
+                            let imgFrame = calculateImageFrame(imageSize: displayed.size == .zero ? CGSize(width: 1, height: 1) : displayed.size, containerSize: containerGeometry.size)
+                            Image(nsImage: displayed)
                                 .resizable()
                                 .aspectRatio(contentMode: .fit)
                                 .padding(24)
                                 .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                                .onContinuousHover { phase in
+                                    switch phase {
+                                    case .active(let pt):
+                                        let localX = (pt.x + 24 - imgFrame.origin.x) / max(1, imgFrame.width)
+                                        let localY = (pt.y + 24 - imgFrame.origin.y) / max(1, imgFrame.height)
+                                        if (0...1).contains(localX), (0...1).contains(localY),
+                                           let cg = displayed.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                                            cursorReadout = PreviewInteractionService.samplePixel(in: cg, normalizedPoint: CGPoint(x: localX, y: localY))
+                                        }
+                                    case .ended:
+                                        cursorReadout = nil
+                                    }
+                                }
+                                .onTapGesture { location in
+                                    guard isEyedropperActive,
+                                          let cg = (originalImage ?? displayed).cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+                                    let localX = (location.x + 24 - imgFrame.origin.x) / max(1, imgFrame.width)
+                                    let localY = (location.y + 24 - imgFrame.origin.y) / max(1, imgFrame.height)
+                                    if (0...1).contains(localX), (0...1).contains(localY),
+                                       let sample = PreviewInteractionService.samplePixel(in: cg, normalizedPoint: CGPoint(x: localX, y: localY)) {
+                                        adjustments.whiteBalance = PreviewInteractionService.computeWhiteBalanceFromNeutralSample(
+                                            r: sample.r / 100.0,
+                                            g: sample.g / 100.0,
+                                            b: sample.b / 100.0
+                                        )
+                                        isEyedropperActive = false
+                                    }
+                                }
+
+                            if isEyedropperActive {
+                                VStack {
+                                    HStack {
+                                        Label("Clicca su un punto neutro per WB", systemImage: "eyedropper")
+                                            .font(.caption.weight(.semibold))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(.ultraThinMaterial, in: Capsule())
+                                            .padding(16)
+                                        Spacer()
+                                    }
+                                    Spacer()
+                                }
+                            }
+
+                            // Interactive retouch spot overlays
+                            if !showBefore && !isCropModeActive && !adjustments.retouchOperations.isEmpty {
+                                ForEach($adjustments.retouchOperations) { $op in
+                                    let px = imgFrame.origin.x + op.x * imgFrame.width
+                                    let py = imgFrame.origin.y + op.y * imgFrame.height
+                                    let rad = max(10, op.radius * min(imgFrame.width, imgFrame.height))
+                                    Circle()
+                                        .stroke(op.kind == .contentAware ? Color.orange : Color.cyan, lineWidth: 1.5)
+                                        .frame(width: rad * 2, height: rad * 2)
+                                        .position(x: px, y: py)
+                                        .gesture(DragGesture().onChanged { val in
+                                            op.x = min(1, max(0, (val.location.x - imgFrame.origin.x) / max(1, imgFrame.width)))
+                                            op.y = min(1, max(0, (val.location.y - imgFrame.origin.y) / max(1, imgFrame.height)))
+                                        })
+                                }
+                            }
+
+                            if showBefore {
+                                VStack {
+                                    HStack {
+                                        Text("ORIGINALE")
+                                            .font(.caption2.weight(.bold))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(.ultraThinMaterial, in: Capsule())
+                                            .padding(16)
+                                        Spacer()
+                                    }
+                                    Spacer()
+                                }
+                            }
                             
-                            if isCropModeActive, let original = originalImage {
+                            if isCropModeActive, !showBefore, let original = originalImage {
                                 let imgFrame = calculateImageFrame(imageSize: original.size, containerSize: containerGeometry.size)
                                 CropOverlayView(
                                     imageFrame: imgFrame,
@@ -122,10 +204,18 @@ struct CenterPreviewView: View {
     }
     
     private func loadImage(for photo: PhotoItem) {
+        previewWrite?.cancel()
+        loadingURL = photo.url
         isLoading = true
         originalImage = nil
         image = nil
         errorMsg = nil
+
+        if !isCropModeActive, let root = catalogURL,
+           let cacheURL = try? CatalogStore(root: root).previewURL(for: photo.url, adjustments: adjustments),
+           let cached = NSImage(contentsOf: cacheURL) {
+            image = cached
+        }
         
         DispatchQueue.global(qos: .userInteractive).async {
             // Per l'anteprima centrale, carichiamo a 1800px per eccellente nitidezza Retina
@@ -139,6 +229,7 @@ struct CenterPreviewView: View {
             guard let source = CGImageSourceCreateWithURL(photo.url as CFURL, nil),
                   let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
                 DispatchQueue.main.async {
+                    guard self.loadingURL == photo.url else { return }
                     self.errorMsg = "Errore nel caricamento del file"
                     self.isLoading = false
                 }
@@ -147,6 +238,7 @@ struct CenterPreviewView: View {
             
             let nsImage = NSImage(cgImage: cgImage, size: .zero)
             DispatchQueue.main.async {
+                guard self.loadingURL == photo.url else { return }
                 self.originalImage = nsImage
                 self.applyAdjustments()
                 self.isLoading = false
@@ -157,18 +249,7 @@ struct CenterPreviewView: View {
     private func applyAdjustments() {
         guard let original = originalImage else { return }
         
-        let hasNonCropAdjustments = adjustments.exposure != 0.0 ||
-                                    adjustments.contrast != 1.0 ||
-                                    adjustments.saturationGlobal != 1.0 ||
-                                    adjustments.sharpness != 0.0 ||
-                                    adjustments.satRed != 0.0 ||
-                                    adjustments.satOrange != 0.0 ||
-                                    adjustments.satYellow != 0.0 ||
-                                    adjustments.satGreen != 0.0 ||
-                                    adjustments.satAqua != 0.0 ||
-                                    adjustments.satBlue != 0.0 ||
-                                    adjustments.satPurple != 0.0 ||
-                                    adjustments.satMagenta != 0.0
+        let hasNonCropAdjustments = adjustments.hasNonCropAdjustments
                                     
         let shouldApplyCrop = !isCropModeActive && (
             adjustments.cropWidth < 1.0 ||
@@ -181,77 +262,48 @@ struct CenterPreviewView: View {
             withAnimation(.easeOut(duration: 0.15)) {
                 self.image = original
             }
+            schedulePreview(original)
             return
         }
         
-        // Applica filtri Core Image
+        // Applica la pipeline unificata Core Image / Metal (Linear Wide-Gamut 16-bit)
         guard let tiffRepresentation = original.tiffRepresentation,
               let ciImage = CIImage(data: tiffRepresentation) else {
             self.image = original
             return
         }
-        
-        var filteredImage = ciImage
-        
-        // 1. Esposizione (CIExposureAdjust)
-        if adjustments.exposure != 0.0 {
-            let filter = CIFilter(name: "CIExposureAdjust")
-            filter?.setValue(filteredImage, forKey: kCIInputImageKey)
-            filter?.setValue(Float(adjustments.exposure), forKey: kCIInputEVKey)
-            if let output = filter?.outputImage {
-                filteredImage = output
-            }
-        }
-        
-        // 2. Contrasto (CIColorControls)
-        if adjustments.contrast != 1.0 {
-            let filter = CIFilter(name: "CIColorControls")
-            filter?.setValue(filteredImage, forKey: kCIInputImageKey)
-            filter?.setValue(Float(adjustments.contrast), forKey: kCIInputContrastKey)
-            if let output = filter?.outputImage {
-                filteredImage = output
-            }
-        }
-        
-        // 3. Saturazione globale ed HSL (via HSLShader)
-        if let hslOutput = HSLShader.shared.applyHSL(to: filteredImage, settings: adjustments) {
-            filteredImage = hslOutput
-        }
-        
-        // 4. Nitidezza (CIUnsharpMask)
-        if adjustments.sharpness > 0.0 {
-            let filter = CIFilter(name: "CIUnsharpMask")
-            filter?.setValue(filteredImage, forKey: kCIInputImageKey)
-            filter?.setValue(2.5, forKey: kCIInputRadiusKey)
-            filter?.setValue(adjustments.sharpness / 100.0 * 1.5, forKey: kCIInputIntensityKey)
-            if let output = filter?.outputImage {
-                filteredImage = output
-            }
-        }
-        
-        // 5. Ritaglio (Crop) - solo se NON siamo in Crop Mode
-        if shouldApplyCrop {
-            let W = filteredImage.extent.width
-            let H = filteredImage.extent.height
-            
-            let cropPixelX = adjustments.cropX * W
-            let cropPixelY = (1.0 - adjustments.cropY - adjustments.cropHeight) * H
-            let cropPixelW = adjustments.cropWidth * W
-            let cropPixelH = adjustments.cropHeight * H
-            
-            let cropRect = CGRect(x: cropPixelX, y: cropPixelY, width: cropPixelW, height: cropPixelH)
-            filteredImage = filteredImage.cropped(to: cropRect)
-        }
-        
-        let context = CIContext(options: nil)
-        if let cgImage = context.createCGImage(filteredImage, from: filteredImage.extent) {
+
+        if let cgImage = RenderPipeline.shared.renderCGImage(
+            from: ciImage,
+            adjustments: adjustments,
+            isCropModeActive: isCropModeActive
+        ) {
             let filteredNSImage = NSImage(cgImage: cgImage, size: .zero)
             withAnimation(.easeOut(duration: 0.15)) {
                 self.image = filteredNSImage
             }
+            if !isCropModeActive { schedulePreview(filteredNSImage) }
         } else {
             self.image = original
         }
+    }
+
+    private func schedulePreview(_ preview: NSImage) {
+        guard let photo = selectedPhoto, let root = catalogURL, !isCropModeActive else { return }
+        previewWrite?.cancel()
+        let settings = adjustments
+        let work = DispatchWorkItem {
+            guard let tiff = preview.tiffRepresentation,
+                  let bitmap = NSBitmapImageRep(data: tiff),
+                  let data = bitmap.representation(using: .png, properties: [:]) else { return }
+            let store = CatalogStore(root: root)
+            DispatchQueue.global(qos: .utility).async {
+                do { try store.savePreview(data, for: photo.url, adjustments: settings) }
+                catch { print("Impossibile salvare l'anteprima: \(error)") }
+            }
+        }
+        previewWrite = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
 
 }
