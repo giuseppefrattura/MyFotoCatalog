@@ -6,7 +6,7 @@
 import SwiftUI
 
 struct ContentView: View {
-    @StateObject private var photoManager = PhotoManager()
+    @ObservedObject var photoManager: PhotoManager
     @State private var selectedPhoto: PhotoItem? = nil
     @State private var selectedIDs: Set<UUID> = []
     @State private var visiblePhotos: [PhotoItem] = []
@@ -107,6 +107,7 @@ struct ContentView: View {
                 isCropModeActive = false
             }
             .onChange(of: selectedPhoto) {
+                MCPServerManager.shared.currentSelectedPhotoID = selectedPhoto?.id
                 do {
                     editHistory.load(try selectedPhoto.map { try photoManager.loadAdjustments(for: $0) } ?? AdjustmentSettings())
                 } catch {
@@ -215,6 +216,24 @@ struct ContentView: View {
                 } else {
                     photoManager.selectCatalog { _ in }
                 }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .mcpDidUpdatePhotoAdjustments)) { note in
+                guard let photoID = note.userInfo?["photoID"] as? UUID,
+                      let adjustments = note.userInfo?["adjustments"] as? AdjustmentSettings,
+                      photoID == selectedPhoto?.id,
+                      adjustments != editHistory.value else {
+                    return
+                }
+                editHistory.change(adjustments)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .mcpDidSelectPhoto)) { note in
+                guard let photoID = note.userInfo?["photoID"] as? UUID,
+                      let match = photoManager.photos.first(where: { $0.id == photoID }) else {
+                    return
+                }
+                selectedPhoto = match
+                selectedIDs = [match.id]
+                MCPServerManager.shared.currentSelectedPhotoID = match.id
             }
             .sheet(isPresented: $showExportSheet) {
                 let targets = CullingKeyboardRouter.targetPhotos(selectedIDs: selectedIDs, selectedPhoto: selectedPhoto, visiblePhotos: visiblePhotos)
@@ -420,6 +439,6 @@ struct ContentView: View {
 }
 
 #Preview {
-    ContentView()
+    ContentView(photoManager: PhotoManager())
 }
 

@@ -21,6 +21,7 @@ swiftc $COMMON_DEV tests/Phase1RAWAndDCPTests.swift -o "$test_build_dir/phase1-r
 swiftc $COMMON_DEV MyFotoCatalog/ReferenceMatchService.swift tests/Phase3LooksAndLUTTests.swift -o "$test_build_dir/phase3-lut"
 swiftc $COMMON_DEV tests/Phase4to7AdvancedTests.swift -o "$test_build_dir/phase4to7"
 swiftc $COMMON_DEV MyFotoCatalog/ExportOptions.swift MyFotoCatalog/RenderService.swift MyFotoCatalog/ContactSheetPDFService.swift MyFotoCatalog/PhotoItem.swift MyFotoCatalog/LibraryDatabase.swift MyFotoCatalog/CatalogStore.swift MyFotoCatalog/ImportService.swift tests/Phase9to13ExtrasTests.swift -o "$test_build_dir/phase9to13"
+swiftc $COMMON_DEV MyFotoCatalog/PhotoItem.swift MyFotoCatalog/LibraryDatabase.swift MyFotoCatalog/LibraryQuery.swift MyFotoCatalog/LibraryScanService.swift MyFotoCatalog/CatalogStore.swift MyFotoCatalog/AdjustmentPreset.swift MyFotoCatalog/ReferenceMatchService.swift MyFotoCatalog/ExportOptions.swift MyFotoCatalog/RenderService.swift MyFotoCatalog/MCP/MCPTypes.swift MyFotoCatalog/MCP/MCPToolRegistry.swift MyFotoCatalog/MCP/MCPPhotoEditEngine.swift MyFotoCatalog/MCP/MCPHTTPServer.swift tests/Phase15MCPServerTests.swift -o "$test_build_dir/phase15-mcp"
 
 "$test_build_dir/phase0"
 "$test_build_dir/library"
@@ -37,6 +38,7 @@ swiftc $COMMON_DEV MyFotoCatalog/ExportOptions.swift MyFotoCatalog/RenderService
 "$test_build_dir/phase3-lut"
 "$test_build_dir/phase4to7"
 "$test_build_dir/phase9to13"
+"$test_build_dir/phase15-mcp"
 
 if [[ "${1:-}" == "--performance" ]]; then
     swiftc MyFotoCatalog/PhotoItem.swift MyFotoCatalog/LibraryDatabase.swift MyFotoCatalog/MetadataService.swift MyFotoCatalog/LibraryScanService.swift tests/LibraryScanPerformanceTests.swift -o "$test_build_dir/scan"

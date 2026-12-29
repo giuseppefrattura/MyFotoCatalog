@@ -4,16 +4,20 @@
 //
 
 import SwiftUI
+import AppKit
 import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @ObservedObject var store: AISettingsStore
+    @ObservedObject var mcpManager: MCPServerManager = .shared
 
     @State private var isTesting = false
     @State private var statusMessage: String? = nil
     @State private var statusIsError = false
     @State private var modelStatusTick = 0
     @State private var modelNote: String? = nil
+    @State private var mcpPortText: String = ""
+    @State private var mcpCopiedMessage: String? = nil
 
     var body: some View {
         TabView {
@@ -22,8 +26,14 @@ struct SettingsView: View {
 
             localModelsTab
                 .tabItem { Label("Modelli AI Locali", systemImage: "cpu") }
+
+            mcpServerTab
+                .tabItem { Label("Server MCP", systemImage: "server.rack") }
         }
-        .frame(width: 560, height: 450)
+        .frame(width: 600, height: 500)
+        .onAppear {
+            mcpPortText = String(mcpManager.settings.port)
+        }
     }
 
     private var aiProviderTab: some View {
@@ -214,6 +224,164 @@ struct SettingsView: View {
             }
         }
         .padding(16)
+    }
+
+    private var mcpServerTab: some View {
+        Form {
+            Section("Stato Server MCP (Loopback HTTP)") {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(mcpManager.isRunning ? Color.green : Color.red)
+                        .frame(width: 10, height: 10)
+                    Text(mcpManager.isRunning
+                         ? "Attivo su \(mcpManager.endpointURLString)"
+                         : "Fermo")
+                        .font(.subheadline.weight(.medium))
+                    Spacer()
+                    if mcpManager.isRunning {
+                        Button("Riavvia") { applyMCPPortAndRestart() }
+                            .controlSize(.small)
+                        Button("Ferma") { mcpManager.stop() }
+                            .controlSize(.small)
+                    } else {
+                        Button("Avvia") {
+                            mcpManager.settings.enabled = true
+                            applyMCPPortAndRestart()
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.borderedProminent)
+                    }
+                    Button("Copia URL") {
+                        copyToPasteboard(mcpManager.endpointURLString, label: "URL copiato")
+                    }
+                    .controlSize(.small)
+                }
+
+                if let error = mcpManager.lastError, !error.isEmpty {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                }
+
+                Toggle("Abilita server MCP locale (127.0.0.1)", isOn: Binding(
+                    get: { mcpManager.settings.enabled },
+                    set: { enabled in
+                        mcpManager.settings.enabled = enabled
+                        if enabled {
+                            applyMCPPortAndRestart()
+                        } else {
+                            mcpManager.stop()
+                        }
+                    }
+                ))
+
+                HStack {
+                    TextField("Porta", text: $mcpPortText)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 100)
+                        .onSubmit { applyMCPPortAndRestart() }
+                    Button("Applica porta") { applyMCPPortAndRestart() }
+                        .controlSize(.small)
+                    Spacer()
+                    Text("\(MCPToolRegistry.allTools.count) tool disponibili")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            Section("Autenticazione") {
+                Toggle("Richiedi Bearer Token", isOn: Binding(
+                    get: { mcpManager.settings.requireAuth },
+                    set: { value in
+                        mcpManager.settings.requireAuth = value
+                        if mcpManager.isRunning { mcpManager.restart() }
+                    }
+                ))
+
+                HStack {
+                    SecureField("Bearer Token (Keychain)", text: $mcpManager.authToken)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Genera") {
+                        mcpManager.regenerateToken()
+                        mcpCopiedMessage = "Nuovo token generato"
+                    }
+                    .controlSize(.small)
+                    Button("Copia") {
+                        copyToPasteboard(mcpManager.authToken, label: "Token copiato")
+                    }
+                    .controlSize(.small)
+                }
+            }
+
+            Section("Configurazione client MCP") {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(mcpManager.clientConfigJSONSnippet)
+                        .font(.system(.caption2, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                        .background(Color(NSColor.controlBackgroundColor))
+                        .cornerRadius(6)
+
+                    HStack {
+                        Button("Copia JSON") {
+                            copyToPasteboard(mcpManager.clientConfigJSONSnippet, label: "Configurazione JSON copiata")
+                        }
+                        .controlSize(.small)
+
+                        if let mcpCopiedMessage {
+                            Text(mcpCopiedMessage)
+                                .font(.caption)
+                                .foregroundColor(.green)
+                        }
+                        Spacer()
+                    }
+                }
+            }
+
+            Section("Attività recente (\(mcpManager.requestCount) chiamate)") {
+                if mcpManager.recentLogs.isEmpty {
+                    Text("Nessuna chiamata MCP registrata in questa sessione.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                } else {
+                    ForEach(mcpManager.recentLogs.prefix(5)) { entry in
+                        HStack(spacing: 6) {
+                            Image(systemName: entry.success ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .foregroundColor(entry.success ? .green : .red)
+                                .font(.caption)
+                            Text(entry.toolName ?? entry.method)
+                                .font(.caption.weight(.medium))
+                            Text(entry.summary)
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                            Spacer()
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .padding(8)
+    }
+
+    private func applyMCPPortAndRestart() {
+        let trimmed = mcpPortText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let parsed = UInt16(trimmed), parsed >= 1024 {
+            mcpManager.settings.port = parsed
+            mcpPortText = String(parsed)
+        } else {
+            mcpPortText = String(mcpManager.settings.port)
+        }
+        mcpManager.restart()
+    }
+
+    private func copyToPasteboard(_ value: String, label: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(value, forType: .string)
+        mcpCopiedMessage = label
     }
 
     private var suggestedAndFetchedModels: [String] {

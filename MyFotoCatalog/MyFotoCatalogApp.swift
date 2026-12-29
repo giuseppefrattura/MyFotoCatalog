@@ -14,9 +14,14 @@ extension Notification.Name {
 
 @main
 struct MyFotoCatalogApp: App {
+    @StateObject private var photoManager = PhotoManager()
+
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ContentView(photoManager: photoManager)
+                .onAppear {
+                    MCPServerManager.shared.attach(photoManager: photoManager)
+                }
         }
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -48,7 +53,7 @@ struct MyFotoCatalogApp: App {
             }
         }
         Settings {
-            SettingsView(store: AISettingsStore.shared)
+            SettingsView(store: AISettingsStore.shared, mcpManager: MCPServerManager.shared)
         }
     }
 }
